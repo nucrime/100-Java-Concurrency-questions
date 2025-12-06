@@ -943,5 +943,1386 @@ _Expotential backoff_ - это протокол отката, по которо�
 параметризировать `Future` типом и создать его (например, через 
 `FutureTask`). 
 
-В свою очередь `CompletableFuture` позволяет преобразовывать одни 
+В свою очередь `CompletableFuture` позволяет преобразовывать одни
 обещания выполнения в другие.
+
+=== *Что такое ExecutorService? Какие реализации вы знаете?*
+
+`ExecutorService` - это интерфейс для управления пулом потоков и выполнением асинхронных задач.
+
+*Основные методы*:
+* `submit(Callable/Runnable)` - отправить задачу на выполнение, вернуть `Future`
+* `execute(Runnable)` - выполнить задачу без возврата результата
+* `invokeAll(Collection<Callable>)` - выполнить все задачи
+* `invokeAny(Collection<Callable>)` - вернуть результат первой завершившейся
+* `shutdown()` - корректное завершение (дождаться выполнения задач)
+* `shutdownNow()` - немедленное завершение (прервать задачи)
+
+*Создание через Executors*:
+* `newFixedThreadPool(n)` - фиксированный пул из n потоков
+* `newCachedThreadPool()` - динамический пул с переиспользованием потоков
+* `newSingleThreadExecutor()` - один поток для последовательного выполнения
+* `newScheduledThreadPool(n)` - пул для отложенного/периодического выполнения
+* `newWorkStealingPool()` - ForkJoinPool с work-stealing (Java 8+)
+
+=== *Что такое ThreadPoolExecutor? Объясните его параметры*
+
+`ThreadPoolExecutor` - это основная реализация `ExecutorService` с настраиваемыми параметрами.
+
+*Параметры конструктора*:
+[source,java]
+----
+new ThreadPoolExecutor(
+    int corePoolSize,           // Минимальное кол-во потоков
+    int maximumPoolSize,        // Максимальное кол-во потоков
+    long keepAliveTime,         // Время жизни простаивающих потоков
+    TimeUnit unit,              // Единица измерения времени
+    BlockingQueue<Runnable> workQueue,  // Очередь задач
+    ThreadFactory threadFactory,         // Фабрика потоков
+    RejectedExecutionHandler handler     // Обработчик отклонения
+)
+----
+
+*Логика работы*:
+1. Если потоков < corePoolSize - создать новый поток
+2. Если потоков >= corePoolSize - добавить задачу в очередь
+3. Если очередь полна и потоков < maximumPoolSize - создать поток
+4. Если очередь полна и потоков == maximumPoolSize - вызвать RejectedExecutionHandler
+
+=== *Какие существуют RejectedExecutionHandler политики?*
+
+Политики обработки задач когда пул и очередь заполнены:
+
+* *AbortPolicy* (по умолчанию) - выбросить `RejectedExecutionException`
+* *CallerRunsPolicy* - выполнить задачу в вызывающем потоке
+* *DiscardPolicy* - молча отбросить задачу
+* *DiscardOldestPolicy* - удалить самую старую задачу и повторить попытку
+
+Можно реализовать свою политику:
+[source,java]
+----
+RejectedExecutionHandler custom = (r, executor) -> {
+    log.warn("Task rejected, retrying...");
+    if (!executor.isShutdown()) {
+        executor.getQueue().poll();
+        executor.execute(r);
+    }
+};
+----
+
+=== *В чем разница между submit() и execute()?*
+
+* `execute(Runnable)` - выполняет задачу, ничего не возвращает. Исключения выбрасываются
+в потоке выполнения.
+
+* `submit(Callable/Runnable)` - возвращает `Future`, через который можно получить результат
+или исключение. Исключения оборачиваются в `ExecutionException`.
+
+[source,java]
+----
+executor.execute(() -> doWork()); // Fire-and-forget
+
+Future<Result> future = executor.submit(() -> computeResult());
+Result result = future.get(); // Получить результат или исключение
+----
+
+=== *Что такое ForkJoinPool? Чем отличается от ThreadPoolExecutor?*
+
+`ForkJoinPool` - это специализированный пул потоков для рекурсивных задач, использующий
+алгоритм work-stealing.
+
+*Как работает*:
+* Задачи могут порождать подзадачи (fork)
+* Каждый поток имеет свою очередь задач (deque)
+* Свободные потоки "крадут" задачи из очередей занятых потоков
+
+*Применение*:
+* Рекурсивные алгоритмы (сортировка, поиск)
+* Parallel streams в Java 8+
+* Divide-and-conquer задачи
+
+[source,java]
+----
+class SumTask extends RecursiveTask<Long> {
+    protected Long compute() {
+        if (size < THRESHOLD) {
+            return computeDirectly();
+        }
+        SumTask left = new SumTask(leftHalf);
+        SumTask right = new SumTask(rightHalf);
+        left.fork();  // Асинхронно выполнить
+        return right.compute() + left.join();  // Дождаться результата
+    }
+}
+----
+
+*Отличия от ThreadPoolExecutor*:
+* Work-stealing vs централизованная очередь
+* Оптимизирован для CPU-bound рекурсивных задач
+* Используется параллельными стримами
+
+=== *Почему не рекомендуют использовать Executors.newFixedThreadPool()?*
+
+Потенциальные проблемы:
+
+* *Неограниченная очередь*: использует `LinkedBlockingQueue` без ограничения размера,
+что может привести к `OutOfMemoryError`
+
+* *Нет контроля*: не видно параметров пула, сложно настроить под конкретную задачу
+
+* *Проблемы при высокой нагрузке*: задачи накапливаются в очереди, растет latency
+
+*Рекомендация*: создавать `ThreadPoolExecutor` напрямую с явными параметрами:
+
+[source,java]
+----
+ThreadPoolExecutor executor = new ThreadPoolExecutor(
+    10, 20, 60L, TimeUnit.SECONDS,
+    new ArrayBlockingQueue<>(100),  // Ограниченная очередь
+    new ThreadPoolExecutor.CallerRunsPolicy()
+);
+----
+
+=== *Как корректно завершить ExecutorService?*
+
+Правильная последовательность:
+
+[source,java]
+----
+executor.shutdown(); // Новые задачи не принимаются
+
+try {
+    // Ждем завершения задач
+    if (!executor.awaitTermination(60, TimeUnit.SECONDS)) {
+        executor.shutdownNow(); // Прерываем если не завершились
+
+        // Ждем после прерывания
+        if (!executor.awaitTermination(60, TimeUnit.SECONDS)) {
+            System.err.println("Executor не завершился");
+        }
+    }
+} catch (InterruptedException e) {
+    executor.shutdownNow();
+    Thread.currentThread().interrupt();
+}
+----
+
+*Не забывать*: всегда вызывать `shutdown()`/`shutdownNow()`, иначе потоки не завершатся
+и приложение не остановится.
+
+== java.util.concurrent.locks: Lock, ReentrantLock
+
+=== *В чем разница между synchronized и Lock?*
+
+Основные различия:
+
+* *Гибкость*: `Lock` предоставляет больше возможностей, чем `synchronized`. Можно
+попытаться захватить лок без блокировки (`tryLock()`), с таймаутом, с возможностью
+прерывания (`lockInterruptibly()`).
+
+* *Освобождение*: `synchronized` автоматически освобождает монитор при выходе из блока,
+в то время как `Lock` требует явного вызова `unlock()` в блоке `finally`.
+
+* *Условия ожидания*: `Lock` позволяет создавать несколько условий ожидания (`Condition`),
+в то время как у встроенного монитора только один wait-set.
+
+* *Справедливость*: `ReentrantLock` может быть создан как справедливый (fair), гарантируя
+FIFO порядок получения лока.
+
+* *Производительность*: На современных JVM разница в производительности минимальна,
+но `Lock` может быть быстрее при высокой конкуренции.
+
+=== *Что такое ReentrantLock? Почему он называется reentrant?*
+
+`ReentrantLock` - это реализация интерфейса `Lock`, которая предоставляет те же базовые
+возможности блокировки что и `synchronized`, но с расширенными возможностями.
+
+Называется *reentrant* (повторно входимый), потому что поток, который уже держит лок,
+может захватить его повторно без блокировки самого себя. Лок ведет счетчик количества
+захватов и требует такого же количества освобождений.
+
+=== *Что такое справедливый (fair) и несправедливый (unfair) лок?*
+
+*Справедливый лок* гарантирует, что потоки получают доступ к ресурсу в порядке их запросов
+(FIFO). Если поток A запросил лок раньше потока B, то A гарантированно получит лок первым.
+
+*Несправедливый лок* не дает таких гарантий. Новый поток может "проскочить" перед ожидающими
+потоками и захватить лок. Это может привести к starvation некоторых потоков, но обычно
+дает лучшую производительность.
+
+По умолчанию `ReentrantLock` несправедливый.
+
+=== *В чем разница между lock(), tryLock() и lockInterruptibly()?*
+
+* `lock()` - блокирует поток до тех пор, пока лок не будет получен. Не может быть прерван.
+
+* `tryLock()` - пытается немедленно захватить лок без блокировки. Возвращает `true` если
+успешно, `false` если лок уже занят. Есть перегруженная версия с таймаутом.
+
+* `lockInterruptibly()` - блокирует поток до получения лока, но может быть прервана вызовом
+`Thread.interrupt()`, выбрасывая `InterruptedException`.
+
+=== *Что такое ReadWriteLock? Когда его стоит использовать?*
+
+`ReadWriteLock` - это интерфейс, предоставляющий пару локов: один для чтения (`readLock()`),
+другой для записи (`writeLock()`).
+
+*Правила*:
+* Множество потоков могут одновременно держать read lock
+* Только один поток может держать write lock
+* Write lock эксклюзивен - никакие другие read или write locks не могут быть захвачены
+
+*Когда использовать*: Когда есть много читателей и мало писателей. Позволяет значительно
+увеличить параллелизм для read-only операций.
+
+Основная реализация - `ReentrantReadWriteLock`.
+
+=== *Что такое StampedLock?*
+
+`StampedLock` - это лок, появившийся в Java 8, который предоставляет три режима доступа:
+
+* *Запись (writing)*: эксклюзивный доступ, как write lock
+* *Чтение (reading)*: не эксклюзивный доступ, как read lock
+* *Оптимистичное чтение (optimistic reading)*: возвращает "stamp" без блокировки,
+который может быть проверен позже
+
+Оптимистичное чтение позволяет читать данные без блокировки, а затем проверить, не
+изменились ли данные во время чтения. Если изменились - можно повторить чтение с обычным
+read lock.
+
+Обычно дает лучшую производительность чем `ReadWriteLock` для read-heavy сценариев, но
+не поддерживает reentrancy и не реализует интерфейс `Lock`.
+
+=== *Что такое Condition? Как он связан с Lock?*
+
+`Condition` - это аналог wait-set встроенного монитора, но для `Lock`. Создается методом
+`lock.newCondition()`.
+
+Основные методы:
+* `await()` - освобождает лок и ждет сигнала (аналог `wait()`)
+* `signal()` - будит один ожидающий поток (аналог `notify()`)
+* `signalAll()` - будит все ожидающие потоки (аналог `notifyAll()`)
+
+Преимущество перед встроенным монитором: можно создать несколько `Condition` для одного
+лока, что позволяет разделить потоки по разным условиям ожидания (например, "очередь
+полная" и "очередь пустая").
+
+=== *Напишите пример использования ReentrantLock*
+
+[source,java]
+----
+public class Counter {
+    private final Lock lock = new ReentrantLock();
+    private int count = 0;
+
+    public void increment() {
+        lock.lock();
+        try {
+            count++;
+        } finally {
+            lock.unlock(); // ВАЖНО: всегда в finally!
+        }
+    }
+
+    public int getCount() {
+        lock.lock();
+        try {
+            return count;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public boolean tryIncrement(long timeout, TimeUnit unit)
+            throws InterruptedException {
+        if (lock.tryLock(timeout, unit)) {
+            try {
+                count++;
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+        return false;
+    }
+}
+----
+
+== java.util.concurrent.atomic: Атомарные операции и CAS
+
+=== *Что такое CAS (Compare-And-Swap)?*
+
+CAS - это атомарная процессорная инструкция, которая выполняет следующие действия атомарно:
+1. Сравнивает текущее значение в памяти с ожидаемым значением
+2. Если они равны - записывает новое значение
+3. Возвращает успех или провал операции
+
+Псевдокод:
+[source,java]
+----
+boolean compareAndSwap(Variable var, Object expected, Object newValue) {
+    if (var.value == expected) {
+        var.value = newValue;
+        return true;
+    }
+    return false;
+}
+----
+
+CAS лежит в основе lock-free алгоритмов и является альтернативой блокировкам.
+
+=== *В чем преимущества CAS перед synchronized?*
+
+* *Производительность при низкой конкуренции*: CAS быстрее, так как не требует переключения
+в режим ядра и управления блокировками
+
+* *Отсутствие блокировок*: потоки не блокируются, а повторяют попытку при неудаче
+
+* *Отсутствие deadlock*: так как нет захвата нескольких блокировок, невозможен deadlock
+
+* *Лучшее масштабирование*: при умеренной конкуренции лучше использует процессорное время
+
+*Недостатки*:
+* При высокой конкуренции много "холостых" попыток
+* Сложнее в реализации и понимании
+* Проблема ABA
+
+=== *Что такое проблема ABA?*
+
+Проблема ABA возникает когда:
+1. Поток 1 читает значение A
+2. Поток 2 меняет A на B, затем обратно на A
+3. Поток 1 делает CAS и успешно обновляет значение, хотя оно изменялось
+
+Это может быть проблемой если важна история изменений, а не только текущее значение.
+
+*Решение*: использовать `AtomicStampedReference` или `AtomicMarkableReference`, которые
+кроме значения хранят версию/метку.
+
+=== *Перечислите основные Atomic классы в Java*
+
+*Для примитивов*:
+* `AtomicBoolean`
+* `AtomicInteger`
+* `AtomicLong`
+
+*Для ссылок*:
+* `AtomicReference<V>`
+* `AtomicStampedReference<V>` - с версией (stamp)
+* `AtomicMarkableReference<V>` - с булевой меткой
+
+*Для массивов*:
+* `AtomicIntegerArray`
+* `AtomicLongArray`
+* `AtomicReferenceArray<E>`
+
+*Для обновления полей*:
+* `AtomicIntegerFieldUpdater<T>`
+* `AtomicLongFieldUpdater<T>`
+* `AtomicReferenceFieldUpdater<T,V>`
+
+*Аккумуляторы (Java 8+)*:
+* `LongAdder`
+* `LongAccumulator`
+* `DoubleAdder`
+* `DoubleAccumulator`
+
+=== *В чем разница между AtomicInteger и LongAdder?*
+
+`AtomicInteger` использует один счетчик с CAS операциями. При высокой конкуренции много
+потоков будут безуспешно пытаться обновить одну и ту же переменную.
+
+`LongAdder` использует массив ячеек (cells). Каждый поток обновляет свою ячейку, а при
+чтении результата все ячейки суммируются. Это значительно снижает конкуренцию.
+
+*Когда использовать*:
+* `AtomicInteger` - когда важна точность текущего значения и низкая конкуренция
+* `LongAdder` - для счетчиков с высокой конкуренцией, где не критична точность текущего
+значения (например, статистика)
+
+=== *Что такое AtomicReferenceFieldUpdater?*
+
+`AtomicReferenceFieldUpdater` позволяет атомарно обновлять `volatile` поля объектов без
+создания дополнительных объектов-оберток типа `AtomicReference`.
+
+Это оптимизация памяти - вместо хранения `AtomicReference` в каждом объекте, создается
+один updater для класса.
+
+[source,java]
+----
+class Node {
+    volatile Node next;
+
+    private static final AtomicReferenceFieldUpdater<Node, Node> NEXT_UPDATER =
+        AtomicReferenceFieldUpdater.newUpdater(Node.class, Node.class, "next");
+
+    boolean casNext(Node expect, Node update) {
+        return NEXT_UPDATER.compareAndSet(this, expect, update);
+    }
+}
+----
+
+=== *Какие методы есть у AtomicInteger?*
+
+Основные методы:
+* `get()` / `set(int)` - чтение/запись
+* `compareAndSet(int expect, int update)` - CAS операция
+* `getAndSet(int)` - атомарно устанавливает значение и возвращает старое
+* `getAndIncrement()` / `incrementAndGet()` - инкремент (пост/преинкремент)
+* `getAndDecrement()` / `decrementAndGet()` - декремент
+* `getAndAdd(int)` / `addAndGet(int)` - добавление
+* `updateAndGet(IntUnaryOperator)` - обновление с функцией
+* `accumulateAndGet(int, IntBinaryOperator)` - накопление с функцией
+
+=== *Является ли чтение из AtomicInteger volatile чтением?*
+
+Да. Поле `value` внутри `AtomicInteger` объявлено как `volatile`, поэтому все чтения
+и записи имеют те же гарантии happens-before что и volatile переменные.
+
+=== *Можно ли сделать атомарный инкремент с volatile?*
+
+Нет. Инкремент состоит из трех операций: чтение, увеличение, запись. `volatile` гарантирует
+атомарность только одиночной записи/чтения, но не композиции операций.
+
+Для атомарного инкремента нужно использовать:
+* `AtomicInteger.incrementAndGet()`
+* `synchronized` блок
+* `Lock`
+
+== java.util.concurrent: Синхронизаторы
+
+=== *Что такое CountDownLatch? Для чего используется?*
+
+`CountDownLatch` - это синхронизатор, который позволяет одному или нескольким потокам
+ждать завершения набора операций в других потоках.
+
+Работает как обратный счетчик:
+* Инициализируется с count > 0
+* `countDown()` уменьшает счетчик
+* `await()` блокирует поток пока счетчик не станет 0
+
+*Применение*:
+* Дождаться завершения группы задач перед продолжением
+* Синхронизировать старт нескольких потоков (count=1)
+* Реализация барьера для тестирования
+
+[source,java]
+----
+CountDownLatch latch = new CountDownLatch(3);
+
+// Три рабочих потока
+for (int i = 0; i < 3; i++) {
+    new Thread(() -> {
+        doWork();
+        latch.countDown(); // Уменьшаем счетчик
+    }).start();
+}
+
+latch.await(); // Ждем пока все не завершатся
+System.out.println("Все задачи завершены");
+----
+
+=== *Что такое CyclicBarrier? В чем разница с CountDownLatch?*
+
+`CyclicBarrier` - это барьер, который блокирует потоки пока все они не достигнут барьера.
+После этого все потоки освобождаются и барьер можно использовать повторно.
+
+*Отличия от CountDownLatch*:
+* *Переиспользование*: `CyclicBarrier` можно использовать многократно, `CountDownLatch` одноразовый
+* *Роль потоков*: В `CyclicBarrier` потоки ждут друг друга, в `CountDownLatch` одни ждут других
+* *Действие*: `CyclicBarrier` может выполнить действие когда все соберутся (barrierAction)
+* *Reset*: `CyclicBarrier` можно сбросить методом `reset()`
+
+[source,java]
+----
+CyclicBarrier barrier = new CyclicBarrier(3, () -> {
+    System.out.println("Все собрались, начинаем!");
+});
+
+for (int i = 0; i < 3; i++) {
+    new Thread(() -> {
+        prepareData();
+        barrier.await(); // Ждем остальных
+        processData();   // Все начнут одновременно
+    }).start();
+}
+----
+
+=== *Что такое Semaphore? Приведите примеры использования*
+
+`Semaphore` - это счетный семафор, ограничивающий количество потоков, которые могут
+одновременно получить доступ к ресурсу.
+
+Инициализируется с количеством разрешений (permits):
+* `acquire()` - получить разрешение (блокируется если нет доступных)
+* `release()` - вернуть разрешение
+* `tryAcquire()` - попытаться получить без блокировки
+
+*Применение*:
+* Ограничение пула соединений
+* Ограничение одновременных запросов
+* Реализация Producer-Consumer с ограничением
+
+[source,java]
+----
+// Пул из 3 соединений
+Semaphore connections = new Semaphore(3);
+
+void useConnection() throws InterruptedException {
+    connections.acquire();
+    try {
+        // Используем соединение
+        doWork();
+    } finally {
+        connections.release();
+    }
+}
+----
+
+*Бинарный семафор* (permits=1) аналогичен мьютексу, но не имеет владельца - любой
+поток может вызвать `release()`.
+
+=== *Что такое Phaser?*
+
+`Phaser` - это гибкий барьер с динамическим количеством участников и поддержкой фаз.
+
+Основные возможности:
+* Динамическая регистрация/дерегистрация участников (`register()`, `arriveAndDeregister()`)
+* Поддержка нескольких фаз выполнения
+* Ожидание с таймаутом
+* Иерархия Phaser'ов (tree of phasers)
+
+[source,java]
+----
+Phaser phaser = new Phaser(3); // 3 участника
+
+for (int i = 0; i < 3; i++) {
+    new Thread(() -> {
+        // Фаза 1
+        doPhase1();
+        phaser.arriveAndAwaitAdvance();
+
+        // Фаза 2
+        doPhase2();
+        phaser.arriveAndAwaitAdvance();
+
+        // Завершение
+        phaser.arriveAndDeregister();
+    }).start();
+}
+----
+
+`Phaser` более гибкий чем `CyclicBarrier` и может заменить его в большинстве случаев.
+
+=== *Что такое Exchanger?*
+
+`Exchanger` - это точка синхронизации, где два потока могут обменяться объектами.
+
+Каждый поток вызывает `exchange(V x)` и блокируется пока другой поток не вызовет тот же
+метод. Затем они обмениваются объектами и продолжают работу.
+
+[source,java]
+----
+Exchanger<List<String>> exchanger = new Exchanger<>();
+
+// Поток 1 - производитель
+new Thread(() -> {
+    List<String> buffer = new ArrayList<>();
+    while (true) {
+        fillBuffer(buffer);
+        buffer = exchanger.exchange(buffer); // Обмен с потребителем
+        buffer.clear();
+    }
+}).start();
+
+// Поток 2 - потребитель
+new Thread(() -> {
+    List<String> buffer = new ArrayList<>();
+    while (true) {
+        buffer = exchanger.exchange(buffer); // Получаем заполненный
+        processBuffer(buffer);
+    }
+}).start();
+----
+
+*Применение*: pipeline processing, double buffering.
+
+=== *В чем разница между Semaphore(1) и ReentrantLock?*
+
+Хотя оба ограничивают доступ одним потоком, есть важные различия:
+
+* *Владение*: `ReentrantLock` имеет владельца (поток, который его захватил), `Semaphore`
+не имеет - любой поток может вызвать `release()`
+
+* *Reentrancy*: `ReentrantLock` поддерживает повторный захват тем же потоком, `Semaphore` нет
+
+* *Условия*: `ReentrantLock` поддерживает `Condition`, `Semaphore` нет
+
+* *Семантика*: `ReentrantLock` для взаимного исключения, `Semaphore` для ограничения доступа
+
+*Рекомендация*: для мьютекса используйте `ReentrantLock`, для ограничения ресурсов -
+`Semaphore`.
+
+=== *Можно ли прервать поток ожидающий на CountDownLatch?*
+
+Да, если используется метод `await()`, который выбрасывает `InterruptedException`.
+
+При вызове `Thread.interrupt()` поток получит исключение и выйдет из ожидания.
+
+Также есть метод `await(long timeout, TimeUnit unit)` с таймаутом, который возвращает
+`false` если время истекло.
+
+== java.util.concurrent: Concurrent коллекции
+
+=== *Что такое ConcurrentHashMap? Как он работает?*
+
+`ConcurrentHashMap` - это потокобезопасная реализация `HashMap` с высокой производительностью
+при конкурентном доступе.
+
+*Как работает (до Java 8)*:
+* Использовал сегментацию (segments) - массив из 16 независимых HashMap
+* Блокировка на уровне сегмента, а не всей таблицы
+* Разные сегменты могут изменяться одновременно
+
+*Как работает (Java 8+)*:
+* Отказ от сегментов в пользу CAS операций
+* Блокировка на уровне корзины (bucket)
+* Использование `synchronized` только для конфликтующих операций
+* Преобразование длинных цепочек в деревья (как в HashMap)
+
+*Особенности*:
+* Не блокирует при чтении (wait-free reads)
+* Не допускает `null` ключи и значения
+* Поддерживает атомарные операции: `putIfAbsent`, `remove`, `replace`, `compute`
+
+=== *В чем разница между ConcurrentHashMap и Hashtable?*
+
+* *Производительность*: `ConcurrentHashMap` намного быстрее при конкурентном доступе
+благодаря детальной блокировке
+
+* *Блокировка*: `Hashtable` блокирует всю таблицу на каждой операции, `ConcurrentHashMap`
+блокирует только необходимые части
+
+* *Итераторы*: `ConcurrentHashMap` имеет weakly consistent итераторы (не выбрасывают
+`ConcurrentModificationException`), `Hashtable` - fail-fast
+
+* *Null*: `Hashtable` допускает один `null` ключ (нет, на самом деле не допускает),
+`ConcurrentHashMap` не допускает `null` вообще
+
+*Рекомендация*: всегда используйте `ConcurrentHashMap` вместо `Hashtable`.
+
+=== *Что такое CopyOnWriteArrayList? Когда его использовать?*
+
+`CopyOnWriteArrayList` - это потокобезопасная `ArrayList`, которая создает копию массива
+при каждом изменении.
+
+*Как работает*:
+* При добавлении/удалении создается новая копия внутреннего массива
+* Чтение происходит без блокировок из текущей версии массива
+* Запись синхронизирована
+
+*Когда использовать*:
+* Много читателей, мало писателей
+* Размер коллекции небольшой
+* Итерации намного чаще модификаций
+* Нужна потокобезопасность без блокировок при чтении
+
+*Недостатки*:
+* Большие затраты памяти и времени при модификации
+* Итераторы не видят изменений после создания (snapshot iterators)
+
+*Пример использования*: списки слушателей событий (listeners).
+
+=== *Что такое BlockingQueue? Какие реализации вы знаете?*
+
+`BlockingQueue` - это очередь с блокирующими операциями добавления и удаления.
+
+*Блокирующие методы*:
+* `put(e)` - добавить, блокируется если очередь полная
+* `take()` - извлечь, блокируется если очередь пустая
+
+*Неблокирующие с таймаутом*:
+* `offer(e, timeout, unit)` - добавить с таймаутом
+* `poll(timeout, unit)` - извлечь с таймаутом
+
+*Основные реализации*:
+
+* `ArrayBlockingQueue` - ограниченная очередь на массиве (bounded)
+* `LinkedBlockingQueue` - опционально ограниченная очередь на связном списке
+* `PriorityBlockingQueue` - неограниченная очередь с приоритетами
+* `DelayQueue` - элементы становятся доступными после задержки
+* `SynchronousQueue` - очередь без внутреннего хранилища (рандеву)
+* `LinkedTransferQueue` - расширение `LinkedBlockingQueue` с методом `transfer()`
+
+*Применение*: реализация паттерна Producer-Consumer.
+
+=== *В чем разница между LinkedBlockingQueue и ArrayBlockingQueue?*
+
+*Структура данных*:
+* `ArrayBlockingQueue` - кольцевой буфер на массиве
+* `LinkedBlockingQueue` - связный список узлов
+
+*Ограниченность*:
+* `ArrayBlockingQueue` - всегда ограничен (bounded)
+* `LinkedBlockingQueue` - может быть неограничен (по умолчанию `Integer.MAX_VALUE`)
+
+*Блокировки*:
+* `ArrayBlockingQueue` - одна блокировка для добавления и удаления
+* `LinkedBlockingQueue` - две отдельные блокировки (putLock и takeLock)
+
+*Производительность*:
+* `ArrayBlockingQueue` - лучше при низкой конкуренции, меньше GC
+* `LinkedBlockingQueue` - лучше при высокой конкуренции (раздельные блокировки)
+
+*Память*:
+* `ArrayBlockingQueue` - фиксированный размер массива
+* `LinkedBlockingQueue` - динамическое выделение узлов
+
+=== *Что такое ConcurrentLinkedQueue?*
+
+`ConcurrentLinkedQueue` - это неблокирующая (lock-free) потокобезопасная очередь на
+основе алгоритма Michael-Scott.
+
+*Особенности*:
+* Использует CAS операции вместо блокировок
+* Неограниченная (unbounded)
+* FIFO порядок
+* Не блокирующие операции (но могут повторяться при конфликтах)
+* Weakly consistent итераторы
+
+*Отличия от BlockingQueue*:
+* Не имеет блокирующих методов `put()`/`take()`
+* Лучшая производительность при отсутствии необходимости блокировки
+* Не может использоваться как блокирующая очередь
+
+*Когда использовать*: когда не нужна блокировка и важна максимальная производительность.
+
+=== *Что такое ConcurrentSkipListMap?*
+
+`ConcurrentSkipListMap` - это потокобезопасная сортированная карта на основе Skip List
+(вероятностной структуры данных).
+
+*Особенности*:
+* Реализует `ConcurrentNavigableMap` и `SortedMap`
+* Логарифмическая сложность операций: O(log n)
+* Не использует блокировки для большинства операций (CAS)
+* Элементы отсортированы по ключам
+* Weakly consistent итераторы
+
+*Сравнение с TreeMap*:
+* `TreeMap` не потокобезопасен, нужна внешняя синхронизация
+* `ConcurrentSkipListMap` потокобезопасен и быстрее при конкурентном доступе
+
+*Когда использовать*: нужна потокобезопасная сортированная карта с хорошей производительностью.
+
+=== *Можно ли использовать null в ConcurrentHashMap?*
+
+Нет, `ConcurrentHashMap` не допускает `null` ни для ключей, ни для значений.
+
+*Причина*: неоднозначность при конкурентном доступе. Если `get(key)` возвращает `null`,
+невозможно определить - ключа нет в карте или значение действительно `null`. Это критично
+для атомарных операций типа `putIfAbsent`.
+
+В однопоточных коллекциях эту неоднозначность можно разрешить методом `containsKey()`, но
+в многопоточных между вызовами `containsKey()` и `get()` состояние может измениться.
+
+=== *Как сделать обычную коллекцию потокобезопасной?*
+
+Использовать методы класса `Collections`:
+
+[source,java]
+----
+List<String> list = Collections.synchronizedList(new ArrayList<>());
+Set<String> set = Collections.synchronizedSet(new HashSet<>());
+Map<String, String> map = Collections.synchronizedMap(new HashMap<>());
+----
+
+*Важно*: итерации нужно синхронизировать вручную:
+
+[source,java]
+----
+synchronized(list) {
+    for (String s : list) {
+        process(s);
+    }
+}
+----
+
+*Недостатки*:
+* Низкая производительность (блокировка всей коллекции)
+* Легко забыть синхронизировать итерации
+* Лучше использовать специализированные concurrent коллекции
+
+== ThreadLocal
+
+=== *Что такое ThreadLocal? Для чего используется?*
+
+`ThreadLocal` - это механизм, позволяющий каждому потоку иметь свою независимую копию
+переменной.
+
+*Как работает*:
+* Каждый поток имеет свою `ThreadLocalMap`
+* При обращении к `ThreadLocal` возвращается значение из карты текущего потока
+* Изменения в одном потоке не видны другим потокам
+
+[source,java]
+----
+private static ThreadLocal<SimpleDateFormat> formatter =
+    ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy-MM-dd"));
+
+public String formatDate(Date date) {
+    return formatter.get().format(date); // У каждого потока свой
+}
+----
+
+*Применение*:
+* Хранение контекста запроса (User ID, Transaction ID)
+* Несинхронизированные объекты в многопоточной среде (SimpleDateFormat, Random)
+* Хранение соединений с БД
+* Передача данных через call stack без явных параметров
+
+=== *Как ThreadLocal работает внутри?*
+
+Каждый объект `Thread` содержит поле `ThreadLocalMap threadLocals`:
+
+1. При вызове `threadLocal.get()`:
+   - Получается текущий поток: `Thread.currentThread()`
+   - Из потока берется его `threadLocals` карта
+   - Из карты извлекается значение по ключу `threadLocal`
+
+2. При вызове `threadLocal.set(value)`:
+   - Также получается текущий поток
+   - Значение кладется в его `threadLocals` карту
+
+`ThreadLocalMap` - это специализированная хеш-таблица с weak references на ключи.
+
+=== *В чем проблема memory leak с ThreadLocal?*
+
+*Проблема*: если `ThreadLocal` переменная используется в пуле потоков, то поток не
+завершается и продолжает хранить значения в своей `ThreadLocalMap`.
+
+*Сценарий утечки*:
+1. Поток из пула обрабатывает запрос
+2. В `ThreadLocal` кладется объект
+3. Запрос завершается, но `ThreadLocal.remove()` не вызван
+4. Поток возвращается в пул
+5. Объект продолжает занимать память, даже если больше не нужен
+
+*Решение*:
+* Всегда вызывать `threadLocal.remove()` в `finally` блоке
+* Использовать try-with-resources паттерн
+* Мониторить использование памяти
+
+[source,java]
+----
+try {
+    threadLocal.set(value);
+    doWork();
+} finally {
+    threadLocal.remove(); // ВАЖНО!
+}
+----
+
+=== *Что такое InheritableThreadLocal?*
+
+`InheritableThreadLocal` - это расширение `ThreadLocal`, которое позволяет дочерним
+потокам наследовать значения от родительских.
+
+*Как работает*:
+* При создании потока значения из `InheritableThreadLocal` родителя копируются в дочерний
+* Дальнейшие изменения в родителе не видны дочернему потоку
+
+[source,java]
+----
+InheritableThreadLocal<String> context = new InheritableThreadLocal<>();
+
+context.set("parent-value");
+
+new Thread(() -> {
+    System.out.println(context.get()); // "parent-value"
+    context.set("child-value");
+}).start();
+
+System.out.println(context.get()); // все еще "parent-value"
+----
+
+*Применение*: передача контекста в дочерние потоки (логирование, трассировка).
+
+*Проблема с пулами*: не работает с ExecutorService, так как потоки переиспользуются.
+
+=== *Можно ли использовать ThreadLocal в качестве кэша?*
+
+Технически можно, но это плохая практика:
+
+*Недостатки*:
+* Дублирование данных в каждом потоке - неэффективное использование памяти
+* Проблемы с invalidation - как обновить кэш во всех потоках?
+* Memory leaks при использовании пулов потоков
+* Нет контроля размера кэша
+
+*Лучше использовать*:
+* Специализированные кэш библиотеки (Caffeine, Guava Cache)
+* `ConcurrentHashMap` для простых случаев
+* Distributed cache (Redis, Memcached) для распределенных систем
+
+`ThreadLocal` подходит только для временного хранения контекста в рамках одной операции.
+
+== Проблемы многопоточности: Deadlock, Livelock, Starvation
+
+=== *Что такое Deadlock? Приведите пример*
+
+*Deadlock (взаимная блокировка)* - ситуация, когда два или более потока бесконечно ждут
+друг друга, блокируя ресурсы которые нужны другим потокам.
+
+*Классический пример*:
+[source,java]
+----
+Object lock1 = new Object();
+Object lock2 = new Object();
+
+Thread t1 = new Thread(() -> {
+    synchronized(lock1) {
+        Thread.sleep(100);
+        synchronized(lock2) {  // Ждет lock2
+            System.out.println("T1");
+        }
+    }
+});
+
+Thread t2 = new Thread(() -> {
+    synchronized(lock2) {
+        Thread.sleep(100);
+        synchronized(lock1) {  // Ждет lock1
+            System.out.println("T2");
+        }
+    }
+});
+
+t1.start(); t2.start(); // DEADLOCK!
+----
+
+=== *Какие условия необходимы для возникновения Deadlock?*
+
+*Условия Coffman* (все 4 должны выполняться одновременно):
+
+1. *Mutual Exclusion* - ресурс может быть захвачен только одним потоком
+2. *Hold and Wait* - поток держит ресурс и ждет другой
+3. *No Preemption* - ресурс нельзя отобрать принудительно
+4. *Circular Wait* - существует циклическая зависимость потоков
+
+Если нарушить хотя бы одно условие - deadlock невозможен.
+
+=== *Как предотвратить Deadlock?*
+
+*Стратегии предотвращения*:
+
+1. *Упорядоченный захват ресурсов*: всегда захватывать блокировки в одном порядке
+[source,java]
+----
+// Всегда сначала меньший ID
+int id1 = System.identityHashCode(lock1);
+int id2 = System.identityHashCode(lock2);
+Object first = id1 < id2 ? lock1 : lock2;
+Object second = id1 < id2 ? lock2 : lock1;
+
+synchronized(first) {
+    synchronized(second) {
+        // Работа
+    }
+}
+----
+
+2. *Таймауты*: использовать `tryLock()` с таймаутом
+[source,java]
+----
+if (lock1.tryLock(50, TimeUnit.MILLISECONDS)) {
+    try {
+        if (lock2.tryLock(50, TimeUnit.MILLISECONDS)) {
+            try {
+                // Работа
+            } finally {
+                lock2.unlock();
+            }
+        }
+    } finally {
+        lock1.unlock();
+    }
+}
+----
+
+3. *Минимизация блокировок*: держать блокировки минимальное время
+
+4. *Использование concurrent коллекций*: вместо синхронизации
+
+=== *Как обнаружить Deadlock?*
+
+*Инструменты*:
+
+1. *JConsole / VisualVM*: вкладка "Threads" показывает deadlock
+2. *jstack*: дамп потоков с информацией о блокировках
+3. *ThreadMXBean*: программное обнаружение
+
+[source,java]
+----
+ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+long[] threadIds = bean.findDeadlockedThreads();
+if (threadIds != null) {
+    ThreadInfo[] infos = bean.getThreadInfo(threadIds);
+    System.out.println("Deadlock detected!");
+    for (ThreadInfo info : infos) {
+        System.out.println(info);
+    }
+}
+----
+
+=== *Что такое Livelock? Чем отличается от Deadlock?*
+
+*Livelock* - ситуация когда потоки активно работают, но не продвигаются вперед из-за
+постоянного реагирования на действия друг друга.
+
+*Пример*: два человека идут навстречу в узком коридоре. Оба пытаются уступить дорогу,
+двигаясь в одну сторону, потом в другую, но так и не могут разойтись.
+
+[source,java]
+----
+// Оба потока постоянно уступают друг другу
+while (!lock.tryLock()) {
+    // Уступаем и пытаемся снова
+    Thread.yield();
+}
+----
+
+*Отличия от Deadlock*:
+* В deadlock потоки заблокированы (BLOCKED/WAITING)
+* В livelock потоки активны (RUNNABLE), но бесполезно
+
+*Решение*: добавить случайность в повторные попытки (random backoff).
+
+=== *Что такое Starvation?*
+
+*Starvation (голодание)* - ситуация когда поток не может получить доступ к ресурсу
+из-за того, что другие потоки постоянно его занимают.
+
+*Причины*:
+* Высокий приоритет других потоков
+* Несправедливые блокировки (unfair locks)
+* Неправильное использование `synchronized`
+* Долгие операции в критических секциях
+
+*Пример*:
+[source,java]
+----
+// Поток с низким приоритетом может никогда не получить CPU
+Thread lowPriority = new Thread(() -> {
+    while(true) {
+        doWork();
+    }
+});
+lowPriority.setPriority(Thread.MIN_PRIORITY);
+
+// Множество потоков с высоким приоритетом
+for (int i = 0; i < 100; i++) {
+    Thread highPriority = new Thread(() -> {
+        while(true) doWork();
+    });
+    highPriority.setPriority(Thread.MAX_PRIORITY);
+    highPriority.start();
+}
+----
+
+*Решение*:
+* Использовать справедливые блокировки: `new ReentrantLock(true)`
+* Ограничивать время удержания блокировок
+* Избегать манипуляций с приоритетами потоков
+
+=== *В чем разница между Deadlock, Livelock и Starvation?*
+
+*Deadlock*:
+* Потоки заблокированы навсегда
+* Ждут друг друга циклически
+* Не потребляют CPU
+
+*Livelock*:
+* Потоки активны но не прогрессируют
+* Реагируют на действия друг друга
+* Потребляют CPU впустую
+
+*Starvation*:
+* Поток не получает доступ к ресурсу
+* Не обязательно навсегда (может быть очень долго)
+* Вызвано приоритетами или планированием
+
+== CompletableFuture: Асинхронное программирование
+
+=== *Что такое CompletableFuture? Чем отличается от Future?*
+
+`CompletableFuture<T>` - это расширение `Future` для композиции асинхронных операций (Java 8+).
+
+*Отличия от Future*:
+* Можно вручную завершить: `complete(value)`, `completeExceptionally(ex)`
+* Композиция через цепочки вызовов (fluent API)
+* Не блокируется при ожидании результата
+* Callback'и вместо блокирующего `get()`
+
+[source,java]
+----
+// Future - блокируется
+Future<String> future = executor.submit(() -> compute());
+String result = future.get(); // Блокирует поток!
+
+// CompletableFuture - неблокирующий callback
+CompletableFuture.supplyAsync(() -> compute())
+    .thenApply(result -> transform(result))
+    .thenAccept(result -> System.out.println(result));
+----
+
+=== *Основные методы CompletableFuture*
+
+*Создание*:
+* `supplyAsync(Supplier)` - асинхронно вычислить значение
+* `runAsync(Runnable)` - асинхронно выполнить действие
+* `completedFuture(value)` - уже завершенный Future
+
+*Преобразование*:
+* `thenApply(Function)` - преобразовать результат (map)
+* `thenCompose(Function)` - преобразовать в другой CompletableFuture (flatMap)
+* `thenAccept(Consumer)` - обработать результат
+* `thenRun(Runnable)` - выполнить действие после завершения
+
+*Комбинирование*:
+* `thenCombine(other, BiFunction)` - объединить два Future
+* `allOf(futures...)` - дождаться всех
+* `anyOf(futures...)` - дождаться любого
+
+*Обработка ошибок*:
+* `exceptionally(Function)` - обработать исключение
+* `handle(BiFunction)` - обработать результат или ошибку
+* `whenComplete(BiConsumer)` - выполнить действие в любом случае
+
+=== *В чем разница между thenApply и thenCompose?*
+
+* `thenApply(Function<T, U>)` - преобразует значение (как `map` в Stream)
+* `thenCompose(Function<T, CompletableFuture<U>>)` - преобразует в Future (как `flatMap`)
+
+[source,java]
+----
+// thenApply - простое преобразование
+CompletableFuture<Integer> future1 = CompletableFuture
+    .supplyAsync(() -> 5)
+    .thenApply(x -> x * 2);  // 10
+
+// thenCompose - избегает вложенности Future<Future<T>>
+CompletableFuture<Integer> future2 = CompletableFuture
+    .supplyAsync(() -> 5)
+    .thenCompose(x -> CompletableFuture.supplyAsync(() -> x * 2));
+----
+
+Без `thenCompose` получили бы `CompletableFuture<CompletableFuture<Integer>>`.
+
+=== *В чем разница между thenApply, thenApplyAsync?*
+
+* `thenApply` - выполняется в том же потоке, что и предыдущая стадия
+* `thenApplyAsync` - выполняется в общем ForkJoinPool
+* `thenApplyAsync(fn, executor)` - выполняется в указанном пуле
+
+[source,java]
+----
+CompletableFuture.supplyAsync(() -> {
+    System.out.println("Stage 1: " + Thread.currentThread());
+    return 42;
+})
+.thenApply(x -> {
+    System.out.println("Stage 2: " + Thread.currentThread()); // Тот же поток
+    return x * 2;
+})
+.thenApplyAsync(x -> {
+    System.out.println("Stage 3: " + Thread.currentThread()); // Другой поток
+    return x + 10;
+});
+----
+
+*Когда использовать Async*: для CPU-intensive операций, чтобы не блокировать предыдущий поток.
+
+=== *Как обработать исключения в CompletableFuture?*
+
+Три способа:
+
+1. *exceptionally* - обработать только ошибку:
+[source,java]
+----
+CompletableFuture.supplyAsync(() -> {
+    if (true) throw new RuntimeException("Error!");
+    return "Success";
+})
+.exceptionally(ex -> {
+    System.err.println("Error: " + ex.getMessage());
+    return "Default value";
+});
+----
+
+2. *handle* - обработать результат или ошибку:
+[source,java]
+----
+future.handle((result, ex) -> {
+    if (ex != null) {
+        return "Error: " + ex.getMessage();
+    }
+    return result;
+});
+----
+
+3. *whenComplete* - выполнить действие, не изменяя результат:
+[source,java]
+----
+future.whenComplete((result, ex) -> {
+    if (ex != null) {
+        log.error("Failed", ex);
+    } else {
+        log.info("Success: " + result);
+    }
+});
+----
+
+=== *Как дождаться завершения нескольких CompletableFuture?*
+
+*Все*:
+[source,java]
+----
+CompletableFuture<String> f1 = CompletableFuture.supplyAsync(() -> "A");
+CompletableFuture<String> f2 = CompletableFuture.supplyAsync(() -> "B");
+CompletableFuture<String> f3 = CompletableFuture.supplyAsync(() -> "C");
+
+CompletableFuture<Void> allOf = CompletableFuture.allOf(f1, f2, f3);
+allOf.join(); // Дождаться всех
+
+// Собрать результаты
+List<String> results = Stream.of(f1, f2, f3)
+    .map(CompletableFuture::join)
+    .collect(Collectors.toList());
+----
+
+*Любой*:
+[source,java]
+----
+CompletableFuture<Object> anyOf = CompletableFuture.anyOf(f1, f2, f3);
+Object first = anyOf.join(); // Результат первого завершившегося
+----
+
+== Virtual Threads (Project Loom) - Java 19+
+
+=== *Что такое Virtual Threads?*
+
+Virtual Threads (виртуальные потоки) - это легковесные потоки, управляемые JVM, а не ОС.
+Появились в Java 19 (preview), стабильны в Java 21.
+
+*Особенности*:
+* Очень дешевые в создании (миллионы потоков)
+* Малое потребление памяти (~KB вместо ~MB для platform thread)
+* Управляются JVM, мультиплексируются на OS threads
+* Упрощают написание асинхронного кода
+
+[source,java]
+----
+// Старый способ - platform thread
+Thread platformThread = new Thread(() -> doWork());
+platformThread.start();
+
+// Virtual thread
+Thread virtualThread = Thread.startVirtualThread(() -> doWork());
+
+// С ExecutorService
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    executor.submit(() -> doWork());
+}
+----
+
+=== *В чем разница между Platform и Virtual Threads?*
+
+*Platform Threads (традиционные)*:
+* Обёрка над OS threads (1:1 mapping)
+* Дорогие в создании (~1-2MB стека)
+* Ограниченное количество (тысячи)
+* Управляются ОС
+
+*Virtual Threads*:
+* Управляются JVM (M:N mapping на platform threads)
+* Дешевые (~KB памяти)
+* Можно создать миллионы
+* Автоматически yield при блокировке
+
+=== *Когда использовать Virtual Threads?*
+
+*Хорошо подходят*:
+* I/O-bound задачи (сеть, БД, файлы)
+* Много одновременных запросов
+* Замена thread pool'ов с тысячами потоков
+* Упрощение асинхронного кода
+
+*Не подходят*:
+* CPU-bound задачи (нет выигрыша)
+* Когда нужен контроль над планированием
+* Pinning situations (synchronized, native code)
+
+[source,java]
+----
+// Web-сервер: обработка каждого запроса в своем virtual thread
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    for (Request request : requests) {
+        executor.submit(() -> handleRequest(request));
+    }
+}
+----
+
+=== *Что такое Pinning в Virtual Threads?*
+
+*Pinning* - ситуация когда virtual thread "приколот" к platform thread и не может
+yield, блокируя platform thread.
+
+*Причины pinning*:
+1. Блокировка внутри `synchronized` блока
+2. Вызов native методов (JNI)
+
+*Проблема*: при pinning теряется преимущество virtual threads - platform thread блокируется.
+
+*Решение*:
+* Заменить `synchronized` на `ReentrantLock`
+* Избегать длинных операций в synchronized блоках
+* Использовать структурированную конкурентность
+
+[source,java]
+----
+// Плохо - pinning
+synchronized(lock) {
+    Thread.sleep(1000); // Virtual thread pinned к platform thread!
+}
+
+// Хорошо - без pinning
+lock.lock();
+try {
+    Thread.sleep(1000); // Virtual thread может yield
+} finally {
+    lock.unlock();
+}
+----
+
+=== *Можно ли использовать ThreadLocal с Virtual Threads?*
+
+Технически да, но не рекомендуется:
+
+*Проблемы*:
+* Миллионы virtual threads = миллионы копий ThreadLocal данных
+* Огромное потребление памяти
+* ThreadLocal был разработан для небольшого количества потоков
+
+*Альтернатива*: Scoped Values (JEP 446, preview в Java 20+)
+[source,java]
+----
+// Вместо ThreadLocal
+private static final ScopedValue<User> CURRENT_USER = ScopedValue.newInstance();
+
+// Использование
+ScopedValue.where(CURRENT_USER, user).run(() -> {
+    // В этом scope доступен user
+    User currentUser = CURRENT_USER.get();
+});
+----
